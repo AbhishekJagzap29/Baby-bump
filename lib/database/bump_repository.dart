@@ -21,9 +21,16 @@ class BumpRepository {
   }) async {
     try {
       final res = await _apiService.getBumpLogs(uid: uid, date: date);
-      if (res.success && res.data.isNotEmpty) {
+      if (res.success) {
         if (res.userLogCounts != null && onCountsReceived != null) {
           onCountsReceived(res.userLogCounts!);
+        }
+
+        // Replace local cache on full fetch so previous account data never lingers
+        if (date == null || date.isEmpty) {
+          try {
+            await _db.clearAllEntries();
+          } catch (_) {}
         }
 
         // Cache remote records into local SQLite for offline resilience
@@ -31,15 +38,10 @@ class BumpRepository {
           try {
             await _db.insertBump(entry);
           } catch (_) {
-            // Already cached or conflict ignored
+            // Ignore cache errors
           }
         }
         return res.data;
-      } else if (res.success && res.data.isEmpty) {
-        if (res.userLogCounts != null && onCountsReceived != null) {
-          onCountsReceived(res.userLogCounts!);
-        }
-        return [];
       }
     } catch (_) {
       // Network failure, fallback to local storage
@@ -98,18 +100,33 @@ final bumpRepositoryProvider = Provider<BumpRepository>((ref) {
 
 /// Holds the latest user log counts returned by the backend:
 /// today_logs_count, total_logs_count, today_bumps_count, total_bumps_count
-final userLogCountsProvider = StateProvider<UserLogCounts?>((ref) => null);
+/// Automatically resets whenever the authenticated user changes.
+final userLogCountsProvider = StateProvider<UserLogCounts?>((ref) {
+  ref.watch(
+    authProvider.select(
+      (s) => '${s.isAuthenticated}:${s.currentUser?.uid}:${s.currentUser?.username}',
+    ),
+  );
+  return null;
+});
 
 class BumpEntriesNotifier extends StateNotifier<AsyncValue<List<BumpEntry>>> {
   final BumpRepository _repository;
   final Ref _ref;
 
-  BumpEntriesNotifier(this._repository, this._ref) : super(const AsyncValue.loading()) {
-    loadEntries();
+  BumpEntriesNotifier(
+    this._repository,
+    this._ref, {
+    bool autoLoad = true,
+  }) : super(autoLoad ? const AsyncValue.loading() : const AsyncValue.data([])) {
+    if (autoLoad) {
+      loadEntries();
+    }
   }
 
   Future<void> loadEntries({int? uid, String? date}) async {
     try {
+      if (!mounted) return;
       state = const AsyncValue.loading();
       final user = _ref.read(authProvider).currentUser;
       final effectiveUid = uid ?? user?.uid;
@@ -120,11 +137,15 @@ class BumpEntriesNotifier extends StateNotifier<AsyncValue<List<BumpEntry>>> {
         uid: effectiveUid,
         date: date,
         onCountsReceived: (counts) {
-          _ref.read(userLogCountsProvider.notifier).state = counts;
+          if (mounted) {
+            _ref.read(userLogCountsProvider.notifier).state = counts;
+          }
         },
       );
+      if (!mounted) return;
       state = AsyncValue.data(entries);
     } catch (e, st) {
+      if (!mounted) return;
       state = AsyncValue.error(e, st);
     }
   }
@@ -139,11 +160,13 @@ class BumpEntriesNotifier extends StateNotifier<AsyncValue<List<BumpEntry>>> {
     final response = await _repository.addEntry(entry, uid: effectiveUid);
 
     // Update user log counts from server response if available
-    if (response.userLogCounts != null) {
+    if (mounted && response.userLogCounts != null) {
       _ref.read(userLogCountsProvider.notifier).state = response.userLogCounts;
     }
 
-    await loadEntries(uid: effectiveUid);
+    if (mounted) {
+      await loadEntries(uid: effectiveUid);
+    }
     return response;
   }
 }
@@ -151,7 +174,17 @@ class BumpEntriesNotifier extends StateNotifier<AsyncValue<List<BumpEntry>>> {
 final bumpEntriesProvider =
     StateNotifierProvider<BumpEntriesNotifier, AsyncValue<List<BumpEntry>>>((ref) {
   final repo = ref.watch(bumpRepositoryProvider);
-  return BumpEntriesNotifier(repo, ref);
+  // Recreate and reload entries whenever the signed-in account changes
+  final authUserKey = ref.watch(
+    authProvider.select(
+      (s) => '${s.isAuthenticated}:${s.currentUser?.uid}:${s.currentUser?.username}',
+    ),
+  );
+  return BumpEntriesNotifier(
+    repo,
+    ref,
+    autoLoad: authUserKey.startsWith('true:'),
+  );
 });
 
 // Computed provider for today's entries

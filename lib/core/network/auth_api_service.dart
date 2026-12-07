@@ -6,6 +6,20 @@ import 'package:intl/intl.dart';
 import '../constants/api_constants.dart';
 import '../../models/user_model.dart';
 
+class ArchiveAccountResponse {
+  final bool success;
+  final String message;
+  final String? error;
+  final Map<String, dynamic>? data;
+
+  const ArchiveAccountResponse({
+    required this.success,
+    required this.message,
+    this.error,
+    this.data,
+  });
+}
+
 class AuthResponse {
   final bool success;
   final String message;
@@ -106,6 +120,7 @@ class AuthApiService {
     required String password,
     String? db,
     String? loginUrl,
+    bool isRetry = false,
   }) async {
     final trimmedUser = username.trim();
     final trimmedPass = password.trim();
@@ -125,7 +140,17 @@ class AuthApiService {
         await ensureSession(db: targetDb);
       }
 
-      // 2. Prepare headers
+      // 2. Prepare query parameters and headers
+      final queryParams = <String, String>{
+        'db': targetDb,
+      };
+      if (_currentSessionId != null && _currentSessionId!.isNotEmpty) {
+        queryParams['session_id'] = _currentSessionId!;
+      }
+
+      final baseUri = Uri.parse(targetEndpoint);
+      final endpoint = baseUri.replace(queryParameters: queryParams);
+
       final headers = <String, String>{
         'Content-Type': 'application/json',
         'Accept': 'application/json',
@@ -143,7 +168,6 @@ class AuthApiService {
         'db': targetDb,
       });
 
-      final endpoint = Uri.parse(targetEndpoint);
       final response = await _client
           .post(endpoint, headers: headers, body: body)
           .timeout(ApiRouts.timeout);
@@ -154,6 +178,21 @@ class AuthApiService {
         final newSid = _extractSessionId(responseCookie);
         if (newSid != null) {
           _currentSessionId = newSid;
+        }
+      }
+
+      // Handle session expiry (404) with single auto-retry
+      if (response.statusCode == 404 && !isRetry) {
+        clearSession();
+        final refreshedSid = await ensureSession(db: targetDb);
+        if (refreshedSid != null && refreshedSid.isNotEmpty) {
+          return login(
+            username: username,
+            password: password,
+            db: targetDb,
+            loginUrl: loginUrl,
+            isRetry: true,
+          );
         }
       }
 
@@ -430,6 +469,162 @@ class AuthApiService {
       );
     } catch (e) {
       return AuthResponse.failure(
+        message: 'An unexpected error occurred: ${e.toString()}',
+        error: e.toString(),
+      );
+    }
+  }
+
+  /// Permanently deletes / archives the user account on the backend (no password required).
+  /// POST /api/auth/archive
+  /// Payload:
+  /// {
+  ///   "username": "user@example.com",
+  ///   "user_id": 12,
+  ///   "reason": "optional reason",
+  ///   "db": "baby"
+  /// }
+  Future<ArchiveAccountResponse> archiveAccount({
+    String? username,
+    int? uid,
+    String? sessionId,
+    String? reason,
+    String? db,
+    bool isRetry = false,
+  }) async {
+    final trimmedUser = (username ?? '').trim();
+    final targetDb = db ?? ApiRouts.databaseName;
+    final targetEndpoint = ApiRouts.archiveAccountAPI;
+    final effectiveSid = (sessionId != null && sessionId.isNotEmpty)
+        ? sessionId
+        : _currentSessionId;
+
+    if (trimmedUser.isEmpty && uid == null && (effectiveSid == null || effectiveSid.isEmpty)) {
+      return const ArchiveAccountResponse(
+        success: false,
+        message: 'Username, email, user ID, or an active session is required.',
+        error: 'Missing user identifier',
+      );
+    }
+
+    try {
+      String? activeSid = effectiveSid;
+      if (activeSid == null || activeSid.isEmpty) {
+        activeSid = await ensureSession(db: targetDb);
+      }
+
+      final queryParams = <String, String>{
+        'db': targetDb,
+      };
+      if (activeSid != null && activeSid.isNotEmpty) {
+        queryParams['session_id'] = activeSid;
+      }
+
+      final baseUri = Uri.parse(targetEndpoint);
+      final endpoint = baseUri.replace(queryParameters: queryParams);
+
+      final headers = <String, String>{
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+      };
+
+      if (activeSid != null && activeSid.isNotEmpty) {
+        headers['Cookie'] = 'session_id=$activeSid';
+        headers['X-Session-Id'] = activeSid;
+      }
+
+      final body = jsonEncode({
+        if (trimmedUser.isNotEmpty) 'username': trimmedUser,
+        if (trimmedUser.isNotEmpty) 'login': trimmedUser,
+        if (uid != null) 'user_id': uid,
+        if (uid != null) 'uid': uid,
+        if (activeSid != null && activeSid.isNotEmpty) 'session_id': activeSid,
+        if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
+        'db': targetDb,
+      });
+
+      final response = await _client
+          .post(endpoint, headers: headers, body: body)
+          .timeout(ApiRouts.timeout);
+
+      Map<String, dynamic>? jsonResponse;
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) {
+          jsonResponse = decoded;
+        }
+      } catch (_) {
+        jsonResponse = null;
+      }
+
+      // Retry once only on non-JSON 404 (Werkzeug routing 404 caused by expired/unbound session cookie)
+      if (response.statusCode == 404 && jsonResponse == null && !isRetry) {
+        clearSession();
+        final refreshedSid = await ensureSession(db: targetDb);
+        if (refreshedSid != null && refreshedSid.isNotEmpty) {
+          return archiveAccount(
+            username: username,
+            uid: uid,
+            sessionId: refreshedSid,
+            reason: reason,
+            db: targetDb,
+            isRetry: true,
+          );
+        }
+      }
+
+      if (jsonResponse == null) {
+        if (response.statusCode == 404) {
+          return const ArchiveAccountResponse(
+            success: false,
+            message: 'Server endpoint not found (404). Please ensure the backend addon is installed and active.',
+            error: 'Not Found',
+          );
+        }
+        return ArchiveAccountResponse(
+          success: false,
+          message: 'Server returned an invalid response (HTTP ${response.statusCode}).',
+          error: 'Invalid Response',
+        );
+      }
+
+      final isSuccess = jsonResponse['success'] == true;
+      final message = jsonResponse['message']?.toString() ??
+          (isSuccess
+              ? 'Account has been permanently deleted.'
+              : 'Failed to delete account.');
+
+      if (isSuccess && response.statusCode == 200) {
+        clearSession();
+        return ArchiveAccountResponse(
+          success: true,
+          message: message,
+          data: jsonResponse['data'] is Map<String, dynamic>
+              ? jsonResponse['data'] as Map<String, dynamic>
+              : null,
+        );
+      } else {
+        return ArchiveAccountResponse(
+          success: false,
+          message: message,
+          error: jsonResponse['error']?.toString(),
+        );
+      }
+    } on SocketException {
+      return const ArchiveAccountResponse(
+        success: false,
+        message: 'Could not connect to server. Please check your network connection.',
+        error: 'Network Error',
+      );
+    } on TimeoutException {
+      return const ArchiveAccountResponse(
+        success: false,
+        message: 'Connection timed out while contacting server. Please try again.',
+        error: 'Timeout',
+      );
+    } catch (e) {
+      return ArchiveAccountResponse(
+        success: false,
         message: 'An unexpected error occurred: ${e.toString()}',
         error: e.toString(),
       );

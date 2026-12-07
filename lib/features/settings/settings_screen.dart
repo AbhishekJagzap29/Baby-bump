@@ -8,6 +8,14 @@ import '../auth/login_screen.dart';
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
 
+  void _confirmArchiveAccount(BuildContext context, WidgetRef ref) {
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => _ArchiveAccountDialog(ref: ref),
+    );
+  }
+
   void _confirmSignOut(BuildContext context, WidgetRef ref) {
     showDialog(
       context: context,
@@ -192,6 +200,14 @@ class SettingsScreen extends ConsumerWidget {
                 trailing: const Icon(Icons.verified_rounded, color: AppColors.successGreen, size: 18),
               ),
             ],
+            const SizedBox(height: 8),
+            _SettingsTile(
+              icon: Icons.delete_outline_rounded,
+              title: 'Delete Account',
+              subtitle: 'Permanently delete account & prevent future sign-ins',
+              trailing: const Icon(Icons.arrow_forward_ios_rounded, size: 14, color: AppColors.errorRed),
+              onTap: () => _confirmArchiveAccount(context, ref),
+            ),
           ],
           const SizedBox(height: 24),
 
@@ -366,6 +382,158 @@ class _SettingsTile extends StatelessWidget {
         ),
         trailing: trailing,
       ),
+    );
+  }
+}
+
+class _ArchiveAccountDialog extends StatefulWidget {
+  final WidgetRef ref;
+
+  const _ArchiveAccountDialog({required this.ref});
+
+  @override
+  State<_ArchiveAccountDialog> createState() => _ArchiveAccountDialogState();
+}
+
+class _ArchiveAccountDialogState extends State<_ArchiveAccountDialog> {
+  final _reasonController = TextEditingController();
+  bool _isLoading = false;
+  String? _errorMessage;
+
+  @override
+  void dispose() {
+    _reasonController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _handleArchive() async {
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    final res = await widget.ref.read(authProvider.notifier).archiveAccount(
+          reason: _reasonController.text.trim().isEmpty ? null : _reasonController.text.trim(),
+        );
+
+    if (!mounted) return;
+
+    if (res.success) {
+      Navigator.of(context).pop();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(res.message),
+          backgroundColor: AppColors.deepPlum,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      Navigator.of(context).pushAndRemoveUntil(
+        PageRouteBuilder(
+          pageBuilder: (_, __, ___) => const LoginScreen(),
+          transitionsBuilder: (_, animation, __, child) {
+            return FadeTransition(opacity: animation, child: child);
+          },
+          transitionDuration: const Duration(milliseconds: 500),
+        ),
+        (route) => false,
+      );
+    } else {
+      setState(() {
+        _isLoading = false;
+        _errorMessage = res.message;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
+      title: const Row(
+        children: [
+          Icon(Icons.warning_amber_rounded, color: AppColors.errorRed),
+          SizedBox(width: 10),
+          Text(
+            'Delete Account',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: AppColors.errorRed),
+          ),
+        ],
+      ),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Deleting your account will permanently delete your account, pregnancy profile, and all bump records. This action cannot be undone and you will no longer be able to log in.',
+              style: TextStyle(fontSize: 13.5, height: 1.45, color: AppColors.deepPlum),
+            ),
+            const SizedBox(height: 16),
+            const Text(
+              'Reason for Deletion (Optional)',
+              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: AppColors.deepPlum),
+            ),
+            const SizedBox(height: 6),
+            TextField(
+              controller: _reasonController,
+              maxLines: 2,
+              decoration: const InputDecoration(
+                hintText: 'e.g., Baby has arrived safely!',
+              ),
+            ),
+            if (_errorMessage != null) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                decoration: BoxDecoration(
+                  color: AppColors.errorRed.withOpacity(0.1),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.error_outline_rounded, size: 16, color: AppColors.errorRed),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _errorMessage!,
+                        style: const TextStyle(fontSize: 12, color: AppColors.errorRed, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _isLoading ? null : () => Navigator.of(context).pop(),
+          child: Text(
+            'Cancel',
+            style: TextStyle(
+              color: AppColors.deepPlum.withOpacity(0.7),
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+        ElevatedButton(
+          onPressed: _isLoading ? null : _handleArchive,
+          style: ElevatedButton.styleFrom(
+            backgroundColor: AppColors.errorRed,
+            foregroundColor: Colors.white,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          ),
+          child: _isLoading
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                )
+              : const Text('Delete Account', style: TextStyle(fontWeight: FontWeight.w700)),
+        ),
+      ],
     );
   }
 }

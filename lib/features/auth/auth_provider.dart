@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/constants/api_constants.dart';
 import '../../core/network/auth_api_service.dart';
+import '../../database/app_database.dart';
 import '../../models/user_model.dart';
 
 class AuthState {
@@ -105,6 +106,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
     );
 
     if (response.success && response.user != null) {
+      await AppDatabase.instance.clearAllEntries();
       final updatedList = List<UserModel>.from(state.registeredUsers)..add(response.user!);
 
       state = state.copyWith(
@@ -182,6 +184,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
     );
 
     if (response.success && response.user != null) {
+      await AppDatabase.instance.clearAllEntries();
       state = state.copyWith(
         isAuthenticated: true,
         username: response.user!.name.isNotEmpty ? response.user!.name : response.user!.username,
@@ -220,14 +223,62 @@ class AuthNotifier extends StateNotifier<AuthState> {
     return false;
   }
 
-  void logout() {
+  Future<void> logout() async {
     _apiService.clearSession();
+    await AppDatabase.instance.clearAllEntries();
     state = state.copyWith(
       isAuthenticated: false,
       username: '',
       currentUser: null,
       errorMessage: null,
     );
+  }
+
+  /// Permanently deletes / archives the current user account on the backend (no password required).
+  /// After successful deletion, the account cannot log in anymore.
+  Future<ArchiveAccountResponse> archiveAccount({
+    String? reason,
+  }) async {
+    final user = state.currentUser;
+    final usernameOrEmail = user?.username.isNotEmpty == true
+        ? user!.username
+        : (user?.email.isNotEmpty == true ? user!.email : state.username);
+
+    state = state.copyWith(isLoading: true, errorMessage: null);
+
+    final res = await _apiService.archiveAccount(
+      username: usernameOrEmail,
+      uid: user?.uid,
+      sessionId: user?.sessionId,
+      reason: reason,
+      db: state.database,
+    );
+
+    if (res.success) {
+      await AppDatabase.instance.clearAllEntries();
+      final updatedList = state.registeredUsers
+          .where((u) =>
+              (user?.uid == null || u.uid != user!.uid) &&
+              u.username != usernameOrEmail &&
+              u.email != usernameOrEmail)
+          .toList();
+
+      state = state.copyWith(
+        isAuthenticated: false,
+        username: '',
+        currentUser: null,
+        isLoading: false,
+        registeredUsers: updatedList,
+        errorMessage: null,
+      );
+    } else {
+      state = state.copyWith(
+        isLoading: false,
+        errorMessage: res.message,
+      );
+    }
+
+    return res;
   }
 }
 

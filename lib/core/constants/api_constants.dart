@@ -6,6 +6,7 @@ class ApiRouts {
   /// AUTH APIS
   static String loginAPI = '${base}api/auth/login';
   static String registerAPI = '${base}api/auth/register';
+  static String archiveAccountAPI = '${base}api/auth/archive';
 
   /// ODOO SESSION
   static String webLogin = '${base}web/login';

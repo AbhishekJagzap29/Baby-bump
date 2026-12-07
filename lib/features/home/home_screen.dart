@@ -12,6 +12,7 @@ class HomeScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final entriesAsync = ref.watch(bumpEntriesProvider);
     final todayEntries = ref.watch(todayEntriesProvider);
     final serverStats = ref.watch(userLogCountsProvider);
 
@@ -106,8 +107,35 @@ class HomeScreen extends ConsumerWidget {
               ),
               const SizedBox(height: 12),
 
-              // Today's Entries List / Empty state
-              if (todayEntries.isEmpty)
+              // Today's Entries List / Loading / Empty state
+              if (entriesAsync.isLoading)
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(vertical: 36, horizontal: 20),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(color: AppColors.borderLight),
+                  ),
+                  child: Column(
+                    children: [
+                      const CircularProgressIndicator(
+                        color: AppColors.dustyRose,
+                        strokeWidth: 3,
+                      ),
+                      const SizedBox(height: 14),
+                      Text(
+                        'Loading today\'s activity...',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.deepPlum.withOpacity(0.7),
+                        ),
+                      ),
+                    ],
+                  ),
+                )
+              else if (todayEntries.isEmpty)
                 Container(
                   width: double.infinity,
                   padding: const EdgeInsets.symmetric(vertical: 36, horizontal: 20),

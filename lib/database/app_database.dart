@@ -110,12 +110,31 @@ class AppDatabase {
   Future<int> insertBump(BumpEntry entry) async {
     final db = await database;
     if (db == null) {
-      final newId = _memoryIdCounter++;
+      final existingIndex = entry.id != null
+          ? _memoryStore.indexWhere((e) => e.id == entry.id)
+          : -1;
+      if (existingIndex != -1) {
+        _memoryStore[existingIndex] = entry;
+        return entry.id!;
+      }
+      final newId = entry.id ?? _memoryIdCounter++;
       final savedEntry = entry.copyWith(id: newId);
       _memoryStore.insert(0, savedEntry);
       return newId;
     }
-    return await db.insert('bump_entries', entry.toMap());
+    return await db.insert(
+      'bump_entries',
+      entry.toMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> clearAllEntries() async {
+    _memoryStore.clear();
+    final db = await database;
+    if (db != null) {
+      await db.delete('bump_entries');
+    }
   }
 
   Future<List<BumpEntry>> getAllEntries() async {
